@@ -17,7 +17,7 @@
     "colyseus": "0.16.4",
     "cookie-parser": "^1.4.7",
     "dotenv": "^17.2.3",
-    "express": "4.19.2",
+    "express": "4.22.3",
     "google-auth-library": "^10.5.0",
     "openai": "^7.8.0",
     "pg": "^8.18.0",
