@@ -2,7 +2,8 @@ import "dotenv/config";
 import http from "http";
 import express from "express";
 import cookieParser from "cookie-parser";
-import { Server } from "colyseus";
+import { Server } from "@colyseus/core";
+import { WebSocketTransport } from "@colyseus/ws-transport";
 import { GameRoom } from "./GameRoom.js";
 import path from "path";
 import fs from "fs";
@@ -40,7 +41,10 @@ if (fs.existsSync(clientDistPath)) {
 }
 
 const httpServer = http.createServer(app);
-const gameServer = new Server({ server: httpServer });
+const gameServer = new Server({
+  transport: new WebSocketTransport({ server: httpServer }),
+  greet: false,
+});
 
 gameServer.define("game_room", GameRoom);
 
@@ -49,7 +53,15 @@ const HOST =
   process.env.HOST ||
   (process.env.NODE_ENV === "production" ? "127.0.0.1" : "0.0.0.0");
 
-httpServer.listen(PORT, HOST, () => {
-  console.log(`[Server] HTTP/WebSocket listening on ${HOST}:${PORT}`);
-  console.log(`[Server] Database: ${isDatabaseEnabled() ? "enabled" : "disabled"}`);
-});
+// Listen through Colyseus, not httpServer directly: listen() is what mounts the
+// matchmaking routes in front of the Express app.
+gameServer.listen(PORT, HOST).then(
+  () => {
+    console.log(`[Server] HTTP/WebSocket listening on ${HOST}:${PORT}`);
+    console.log(`[Server] Database: ${isDatabaseEnabled() ? "enabled" : "disabled"}`);
+  },
+  (err: unknown) => {
+    console.error("[Server] Failed to start:", err);
+    process.exit(1);
+  },
+);

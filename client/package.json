@@ -14,8 +14,8 @@
     "vite": "^7.1.2"
   },
   "dependencies": {
+    "@colyseus/sdk": "^0.18.10",
     "@dimforge/rapier3d-compat": "^0.18.2",
-    "colyseus.js": "0.16.19",
     "three": "^0.179.1"
   }
 }

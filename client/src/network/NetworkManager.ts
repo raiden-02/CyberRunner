@@ -1,4 +1,4 @@
-import { Client, Room } from "colyseus.js";
+import { Client, type Room } from "@colyseus/sdk";
 import { isGameplayActive } from "@shared/net/gameplay-input.js";
 import { encodeInputCmd, encodeFireCmd } from "@shared/net/binary-codec.js";
 import type { SyncedGameState } from "./synced-state.js";

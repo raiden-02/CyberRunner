@@ -1,4 +1,4 @@
-import { Room, Client } from "colyseus";
+import { Room, type Client } from "@colyseus/core";
 import { GameState } from "./GameState.js";
 import { PlayerState, MovementState } from "./PlayerState.js";
 import type { WeaponSwitchMsg, ReloadInputMsg, DamageMsg, SpikeActionMsg, TeamSelectMsg } from "./net/messages.js";
@@ -51,7 +51,7 @@ function loadoutWeapon(requested: string | undefined, fallback: string): string 
   return requested && isValidWeapon(requested) ? requested : fallback;
 }
 
-export class GameRoom extends Room<GameState> {
+export class GameRoom extends Room<{ state: GameState }> {
   private running = false;
   private world!: RAPIER.World;
   private players = new Map<string, PlayerRuntime>();
@@ -183,7 +183,7 @@ export class GameRoom extends Room<GameState> {
     this.match = this.bindMatch();
 
     this.running = true;
-    this.setSimulationInterval((_deltaTime) => {
+    this.setTimestep((_deltaTime) => {
       if (!this.running) return;
       this.update();
     }, 1000 / TICK_RATE);
