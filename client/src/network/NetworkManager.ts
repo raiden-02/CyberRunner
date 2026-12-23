@@ -23,10 +23,6 @@ export interface ShotFiredMessage {
   direction: { x: number; y: number; z: number };
 }
 
-export interface BreakableDestroyedMessage {
-  id: number;
-}
-
 export interface RoomInfoMessage {
   roomId: string;
   joinCode: string;
@@ -117,10 +113,11 @@ export class NetworkManager {
   
   public onHealthChange?: (msg: HealthChangeMessage) => void;
   public onShotFired?: (msg: ShotFiredMessage) => void;
-  public onBreakableDestroyed?: (msg: BreakableDestroyedMessage) => void;
   public onRoomInfo?: (msg: RoomInfoMessage) => void;
   public onConnected?: (sessionId: string) => void;
   public onError?: (error: any) => void;
+  /** The connection ended without `disconnect()` being called. */
+  public onConnectionLost?: () => void;
   public onRoundEnd?: (msg: RoundEndMessage) => void;
   public onRoundStart?: (msg: RoundStartMessage) => void;
   public onLobbyState?: (msg: LobbyStateMessage) => void;
@@ -192,13 +189,19 @@ export class NetworkManager {
         this.room = await this.client.joinOrCreate("game_room", roomOptions);
       }
 
+      const room = this.room;
+      // The server drops a player as soon as they disconnect, so there is no seat to return to.
+      room.reconnection.enabled = false;
+
       this.setupMessageHandlers();
 
-      this.room.onLeave((code) => {
+      room.onLeave((code) => {
+        if (this.room !== room) return;
         console.warn(`[Network] Room left (code: ${code})`);
         this.stopPingInterval();
         this.messageHandlersReady = false;
         this.room = undefined;
+        this.onConnectionLost?.();
       });
 
       this.room.onError((code, message) => {
@@ -273,12 +276,6 @@ export class NetworkManager {
     this.room.onMessage("shot_fired", (msg: ShotFiredMessage) => {
       if (this.onShotFired) {
         this.onShotFired(msg);
-      }
-    });
-
-    this.room.onMessage("breakable_destroyed", (msg: BreakableDestroyedMessage) => {
-      if (this.onBreakableDestroyed) {
-        this.onBreakableDestroyed(msg);
       }
     });
 
@@ -472,7 +469,9 @@ export class NetworkManager {
   
   public disconnect(): void {
     this.stopPingInterval();
-    this.room?.leave();
+    this.messageHandlersReady = false;
+    const room = this.room;
     this.room = undefined;
+    room?.leave();
   }
 }

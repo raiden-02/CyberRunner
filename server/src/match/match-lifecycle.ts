@@ -24,9 +24,13 @@ export type MatchRoomAccess = {
   placePlayerAt: (player: PlayerRuntime, x: number, y: number, z: number) => void;
   pickSpawnPoint: (sessionId?: string) => { x: number; y: number; z: number };
   map: GameplayMapDefinition;
+  resetBreakables: () => void;
 };
 
 export class MatchLifecycle {
+  /** Bumped when a match starts or resets, so a round scheduled by an earlier match never fires. */
+  private matchId = 0;
+
   constructor(private readonly room: MatchRoomAccess) {}
 
   broadcastLobbyState(): void {
@@ -58,6 +62,8 @@ export class MatchLifecycle {
     const sdMode = this.room.getSDMode();
     if (!sdMode) return;
 
+    this.matchId++;
+    this.room.resetBreakables();
     this.room.state.lobbyState = "playing";
     this.room.state.isRoundActive = true;
     this.room.state.currentRound = 1;
@@ -83,6 +89,8 @@ export class MatchLifecycle {
   }
 
   restartGame(): void {
+    this.matchId++;
+    this.room.resetBreakables();
     this.room.state.isGameOver = false;
     this.room.state.winnerId = "";
     this.room.state.gameWinnerTeam = "";
@@ -173,7 +181,36 @@ export class MatchLifecycle {
     });
   }
 
+  /**
+   * Call before the player is dropped from the room, while their position is known.
+   * A leaver can decide the match (last one on their team) or the round (last one alive).
+   */
+  handlePlayerLeave(sessionId: string): void {
+    const { state, players } = this.room;
+    const sdMode = this.room.getSDMode();
+    if (!sdMode) {
+      this.room.gameMode.removePlayer(sessionId);
+      return;
+    }
+
+    sdMode.onPlayerLeave(sessionId, state, players);
+    if (state.lobbyState !== "playing") return;
+
+    const forfeitWinner = sdMode.getTeamManager().getForfeitWinner();
+    if (forfeitWinner) {
+      this.handleGameOver(null, forfeitWinner);
+      return;
+    }
+
+    const roundEnd = sdMode.checkElimination(state);
+    if (roundEnd?.winnerTeam) {
+      this.handleTeamRoundEnd(roundEnd.winnerTeam as TeamId, roundEnd.reason ?? "");
+    }
+  }
+
   handleGameOver(winnerId: string | null, winnerTeam?: TeamId): void {
+    // Two kills in one tick can both reach the score limit. The first one wins.
+    if (this.room.state.isGameOver) return;
     this.room.state.isGameOver = true;
     this.room.state.winnerId = winnerId || "";
     this.room.state.lobbyState = "ended";
@@ -229,10 +266,14 @@ export class MatchLifecycle {
       return;
     }
 
-    this.room.schedule(() => this.startNewRound(), 5000);
+    const scheduledFor = this.matchId;
+    this.room.schedule(() => {
+      if (scheduledFor === this.matchId && !this.room.state.isGameOver) this.startNewRound();
+    }, 5000);
   }
 
   startNewRound(): void {
+    this.room.resetBreakables();
     this.room.state.currentRound++;
     this.room.state.isRoundActive = true;
     this.room.state.roundWinnerId = "";

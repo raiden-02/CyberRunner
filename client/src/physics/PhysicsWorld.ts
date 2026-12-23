@@ -22,12 +22,13 @@ export class PhysicsWorld {
   private world: RAPIER.World;
   private ctrl: CharacterController;
   private body: RAPIER.RigidBody;
+  private breakables: RAPIER.Collider[];
   private tickTime = 0;
 
   constructor(map: MapCollisionData) {
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     this.world.timestep = FIXED_DT;
-    buildMapColliders(RAPIER, this.world, map);
+    this.breakables = buildMapColliders(RAPIER, this.world, map).breakableColliders;
 
     const { body, collider, controller } = createPlayerPhysics(
       RAPIER, this.world,
@@ -37,6 +38,10 @@ export class PhysicsWorld {
 
     this.body = body;
     this.ctrl = new CharacterController(body, collider, controller);
+  }
+
+  setDestroyedBreakables(destroyed: ReadonlySet<number>): void {
+    this.breakables.forEach((collider, id) => collider.setEnabled(!destroyed.has(id)));
   }
 
   hardResetTo(x: number, y: number, z: number): void {

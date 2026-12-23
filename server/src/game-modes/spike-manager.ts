@@ -101,14 +101,14 @@ export class SpikeManager {
     // Note: progress is NOT reset on cancel (partial decrypt preserved)
   }
 
-  // Handle spike carrier death
+  // Drops the spike when its carrier dies or leaves. No-op for anyone else.
   onCarrierDeath(
     carrierId: string,
     gameState: GameState,
     players: Map<string, { schema: PlayerState }>
   ): void {
     const carrier = players.get(carrierId);
-    if (!carrier) return;
+    if (!carrier?.schema.hasSpike) return;
 
     carrier.schema.hasSpike = false;
     carrier.schema.isUploading = false;

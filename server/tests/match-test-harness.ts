@@ -157,6 +157,7 @@ function makeRoom(partial: {
     get map() {
       return partial.map;
     },
+    resetBreakables: () => {},
     broadcasts,
     scheduled,
     flushScheduled() {

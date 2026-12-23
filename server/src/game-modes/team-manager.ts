@@ -52,7 +52,7 @@ export class TeamManager {
 
   // Assign player to a specific team
   assignToTeam(sessionId: string, teamId: TeamId): boolean {
-    if (this.isTeamFull(teamId)) {
+    if (!this.teams.has(teamId) || this.isTeamFull(teamId)) {
       return false;
     }
 
@@ -174,6 +174,16 @@ export class TeamManager {
 
   setAllowSoloStart(allowed: boolean): void {
     this.allowSoloStart = allowed;
+  }
+
+  /** The opposing team, once everyone on one side has left. Solo-start rooms never forfeit. */
+  getForfeitWinner(): TeamId | null {
+    if (this.allowSoloStart) return null;
+    const ghosts = this.getGhostsCount();
+    const sentinels = this.getSentinelsCount();
+    if (ghosts > 0 && sentinels === 0) return "ghosts";
+    if (sentinels > 0 && ghosts === 0) return "sentinels";
+    return null;
   }
 
   canStartGame(): boolean {

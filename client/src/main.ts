@@ -27,10 +27,10 @@ mainMenu.setOnGameStart(async (options) => {
 
   currentGame = new Game();
   currentGame.setUserProfile(options.user);
-  currentGame.setOnReturnToMenu(() => {
+  currentGame.setOnReturnToMenu((notice) => {
     currentGame = null;
-    if (options.action.returnTo === "forge") mainMenu.showForge();
-    else mainMenu.showLobby();
+    if (options.action.returnTo === "forge" && !notice) mainMenu.showForge();
+    else mainMenu.showLobby(notice);
   });
 
   try {
@@ -41,7 +41,7 @@ mainMenu.setOnGameStart(async (options) => {
     currentGame.stop();
     currentGame = null;
     if (options.action.returnTo === "forge") mainMenu.showForge();
-    else mainMenu.showLobby();
+    else mainMenu.showLobby("Could not join the match. Please try again.");
   }
 });
 

@@ -67,6 +67,10 @@ export class LocalPlayer {
     return this.physics;
   }
 
+  public setDestroyedBreakables(destroyed: ReadonlySet<number>): void {
+    this.world().setDestroyedBreakables(destroyed);
+  }
+
   public setInitialPosition(x: number, y: number, z: number): void {
     this.hardResetTo(x, y, z);
   }

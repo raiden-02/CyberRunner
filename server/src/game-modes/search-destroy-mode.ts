@@ -82,10 +82,7 @@ export class SearchDestroyMode extends BaseGameMode {
 
     this.teamManager.onPlayerDeath(victimId);
 
-    const victim = players.get(victimId);
-    if (victim?.schema.hasSpike) {
-      this.spikeManager.onCarrierDeath(victimId, gameState, players);
-    }
+    this.spikeManager.onCarrierDeath(victimId, gameState, players);
 
     const roundEnd = this.checkElimination(gameState);
 
@@ -103,7 +100,18 @@ export class SearchDestroyMode extends BaseGameMode {
     this.teamManager.onPlayerRespawn(sessionId);
   }
 
-  private checkElimination(gameState: GameState): RoundEndResult | undefined {
+  /** Removes a leaver, dropping the spike where they stood so the round stays winnable. */
+  onPlayerLeave(
+    sessionId: string,
+    gameState: GameState,
+    players: Map<string, { schema: PlayerState }>,
+  ): void {
+    this.spikeManager.onCarrierDeath(sessionId, gameState, players);
+    this.removePlayer(sessionId);
+    this.teamManager.removePlayer(sessionId);
+  }
+
+  checkElimination(gameState: GameState): RoundEndResult | undefined {
     if (!this.roundState.isRoundActive) return undefined;
 
     // Mode state, not the schema: the caller copies lives to the schema after this returns.

@@ -7,6 +7,9 @@ import {
 import { BaseScopeOverlay, SniperScopeOverlay } from "./scope-overlays.js";
 import { type CrosshairConfig, DEFAULT_CROSSHAIR } from "./crosshairs.js";
 
+/** Longest gap after a shot is due that still counts as holding the trigger. Covers one slow frame. */
+const HELD_FIRE_WINDOW = 0.05;
+
 export interface ShotRequest {
   weaponId: string;
   time: number;
@@ -95,7 +98,9 @@ export abstract class BaseWeapon {
       this.burstRemaining -= 1;
       this.nextBurstTime = now + (this.stats.burstInterval || 0.08);
     }
-    this.lastShotTime = now;
+    // Time the next shot from when this one was due, so frame rate does not lower the RPM.
+    const due = this.lastShotTime + 60 / this.stats.rpm;
+    this.lastShotTime = now - due < HELD_FIRE_WINDOW ? due : now;
     this.ammoInMag = Math.max(0, this.ammoInMag - 1);
     return { weaponId: this.id, time: now };
   }

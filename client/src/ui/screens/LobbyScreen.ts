@@ -313,6 +313,11 @@ export class LobbyScreen extends BaseScreen {
     }
   }
 
+  /** Shown until the lobby is next opened or used. */
+  setNotice(text: string): void {
+    this.errorDiv.textContent = text;
+  }
+
   setUser(user: UserProfile): void {
     this.user = user;
     this.updatePlayerInfo();

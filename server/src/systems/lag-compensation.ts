@@ -2,8 +2,9 @@
  * Tick-based position rewind for hitscan.
  *
  * Records capsule centers each server tick. On fire, rewinds other players to
- * the tick the shooter was seeing, raycasts, then restores. RTT comes from
- * server-owned pong echo timing, not a client-reported latency number.
+ * the tick the shooter was seeing, raycasts, then restores. That tick is a full
+ * round trip old: the snapshot travelled to the shooter, then the shot travelled
+ * back. RTT comes from server-owned pong echo timing, not a client-reported number.
  */
 
 import * as RAPIER from "@dimforge/rapier3d-compat";
@@ -14,7 +15,7 @@ const LAG_HISTORY_MAX = 20;
 export const MAX_HISTORY_TICKS = 60;
 export const MAX_REWIND_MS = 250;
 export const MAX_REWIND_TICKS = MAX_REWIND_MS / TICK_TIME_MS;
-export const DEFAULT_TICK_LAG = 3;
+export const DEFAULT_TICK_LAG = 6;
 export const CLIENT_INTERP_DELAY_TICKS = 1.5;
 const MAX_RTT_MS = 2000;
 
@@ -49,17 +50,11 @@ export class LagCompensation {
     }
   }
 
-  /** Server-owned full RTT from pong echo. Converted to one-way tick lag. */
+  /** Adds a server-measured round trip to the client's moving average. */
   recordRtt(client: { sessionId?: string }, rttMs: number): void {
     if (!Number.isFinite(rttMs) || rttMs < 0 || rttMs > MAX_RTT_MS) return;
-    this.setClientLatency(client, rttMs / 2);
-  }
-
-  /** One-way latency in ms. Used by tests and `recordRtt`. */
-  setClientLatency(client: { sessionId?: string }, latencyMs: number): void {
-    if (!Number.isFinite(latencyMs) || latencyMs < 0) return;
     const clientId = client.sessionId || "unknown";
-    const tickLag = latencyMs / TICK_TIME_MS;
+    const tickLag = rttMs / TICK_TIME_MS;
 
     let history = this.clientTickLagHistory.get(clientId);
     let accumulated = this.clientAccumulatedLag.get(clientId) || 0;
@@ -88,7 +83,7 @@ export class LagCompensation {
   }
 
   /**
-   * Fractional tick used for rewind and shooter origin.
+   * Fractional tick the client's targets were drawn at.
    * Caps lag at 250 ms, then clamps to stored history (no extrapolation).
    */
   getRewindTick(client: { sessionId?: string }): number {

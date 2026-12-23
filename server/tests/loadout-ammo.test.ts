@@ -43,6 +43,28 @@ describe("loadout ammo", () => {
     expect(player.schema.ammoInMag).toBe(getWeaponConfig("AR_1")!.magazineSize);
   });
 
+  it("cancels a reload when switching, without loading the magazine", () => {
+    const player = runtimeWith("AR_1", "PISTOL_1");
+    player.schema.ammoInMag = 3;
+    player.schema.reloading = true;
+    player.schema.reloadEndTime = 99;
+
+    equipWeapon(player, "PISTOL_1", 1);
+    expect(player.schema).toMatchObject({ equippedWeapon: "PISTOL_1", reloading: false, reloadEndTime: 0 });
+    equipWeapon(player, "AR_1", 0);
+    expect(player.schema.ammoInMag).toBe(3);
+  });
+
+  it("keeps a fire cooldown with the weapon it belongs to", () => {
+    const player = runtimeWith("SNIPER_1", "PISTOL_1");
+    player.schema.nextFireTime = 50;
+
+    equipWeapon(player, "PISTOL_1", 1);
+    expect(player.schema.nextFireTime).toBe(0);
+    equipWeapon(player, "SNIPER_1", 0);
+    expect(player.schema.nextFireTime).toBe(50);
+  });
+
   it("rejects prototype keys as weapon ids", () => {
     expect(isValidWeapon("AR_1")).toBe(true);
     expect(isValidWeapon("constructor")).toBe(false);

@@ -6,7 +6,7 @@ import { isShootHouseNeonMap } from "./maps/map-registry.js";
 
 export interface LevelInstance {
   update(): void;
-  destroyBreakable(id: number): void;
+  setDestroyedBreakables(destroyed: ReadonlySet<number>): void;
   dispose(): void;
 }
 

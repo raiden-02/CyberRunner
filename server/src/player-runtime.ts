@@ -1,28 +1,28 @@
 import type { CharacterController } from "@shared/movement/character-controller.js";
 import { ServerInputQueue } from "./net/server-input-queue.js";
 import type { PlayerState } from "./PlayerState.js";
-import type { HitboxSet } from "./physics/hitbox-system.js";
+import type { Hitbox } from "./physics/hitbox-system.js";
 import { getWeaponConfig } from "@shared/weapons/weapon-config.js";
 
 type AimDir = { x: number; y: number; z: number };
-type AmmoCount = { mag: number; reserve: number };
+type HolsteredWeapon = { mag: number; reserve: number; nextFireTime: number };
 
 export type PlayerRuntime = {
   ctrl: CharacterController;
   schema: PlayerState;
-  hitboxes: HitboxSet;
+  hitboxes: Hitbox[];
   inputQueue: ServerInputQueue;
   aimDir: AimDir | null;
   godMode: boolean;
   unlimitedAmmo: boolean;
-  /** Ammo left in loadout weapons the player is not holding. */
-  holsteredAmmo: Map<string, AmmoCount>;
+  /** Ammo and fire cooldown of loadout weapons the player is not holding. */
+  holstered: Map<string, HolsteredWeapon>;
 };
 
 export function createPlayerRuntime(
   ctrl: CharacterController,
   schema: PlayerState,
-  hitboxes: HitboxSet,
+  hitboxes: Hitbox[],
 ): PlayerRuntime {
   return {
     ctrl,
@@ -32,27 +32,37 @@ export function createPlayerRuntime(
     aimDir: null,
     godMode: false,
     unlimitedAmmo: false,
-    holsteredAmmo: new Map(),
+    holstered: new Map(),
   };
 }
 
-/** Swaps weapons without refilling: the outgoing weapon's ammo is kept for when it comes back. */
+/**
+ * Swaps weapons, cancelling any reload. The outgoing weapon keeps its ammo and
+ * cooldown for when it comes back, so switching neither refills nor skips a slow shot.
+ */
 export function equipWeapon(player: PlayerRuntime, weaponId: string, slot: number): void {
   const { schema } = player;
-  player.holsteredAmmo.set(schema.equippedWeapon, { mag: schema.ammoInMag, reserve: schema.ammoReserve });
+  player.holstered.set(schema.equippedWeapon, {
+    mag: schema.ammoInMag,
+    reserve: schema.ammoReserve,
+    nextFireTime: schema.nextFireTime,
+  });
+  schema.reloading = false;
+  schema.reloadEndTime = 0;
 
   schema.activeSlot = slot;
   schema.equippedWeapon = weaponId;
-  const held = player.holsteredAmmo.get(weaponId);
+  const held = player.holstered.get(weaponId);
   const config = getWeaponConfig(weaponId);
   schema.ammoInMag = held?.mag ?? config?.magazineSize ?? 0;
   schema.ammoReserve = held?.reserve ?? config?.reserveMax ?? 0;
-  player.holsteredAmmo.delete(weaponId);
+  schema.nextFireTime = held?.nextFireTime ?? 0;
+  player.holstered.delete(weaponId);
 }
 
 /** Full ammo for every loadout weapon. Used on join, respawn, and round start. */
 export function refillAmmo(player: PlayerRuntime): void {
-  player.holsteredAmmo.clear();
+  player.holstered.clear();
   const config = getWeaponConfig(player.schema.equippedWeapon);
   player.schema.ammoInMag = config?.magazineSize ?? 0;
   player.schema.ammoReserve = config?.reserveMax ?? 0;

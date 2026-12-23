@@ -1,4 +1,4 @@
-import { Schema, MapSchema, type } from "@colyseus/schema";
+import { ArraySchema, Schema, MapSchema, type } from "@colyseus/schema";
 import { PlayerState } from "./PlayerState.js";
 
 export class GameState extends Schema {
@@ -6,6 +6,8 @@ export class GameState extends Schema {
   
   // Game mode state
   @type("string") mapId: string = "";
+  /** Indexes into the map's breakables. State, not an event, so late joiners see it too. */
+  @type(["uint8"]) destroyedBreakables = new ArraySchema<number>();
 
   @type("string") gameMode: string = "deathmatch";
   @type("uint8") scoreLimit: number = 30;

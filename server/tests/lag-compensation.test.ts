@@ -23,28 +23,28 @@ function mockPlayer(x: number, y: number, z: number, isDead = false) {
 }
 
 describe("LagCompensation tick lag", () => {
-  it("defaults to 3 ticks before any ping samples", () => {
+  it("defaults to 6 ticks before any ping samples", () => {
     const lag = new LagCompensation();
-    expect(lag.getAverageTickLag({ sessionId: "a" })).toBe(3);
+    expect(lag.getAverageTickLag({ sessionId: "a" })).toBe(6);
   });
 
-  it("converts one-way latency to tick lag", () => {
+  it("converts a round trip to tick lag", () => {
     const lag = new LagCompensation();
-    lag.setClientLatency({ sessionId: "a" }, 50);
+    lag.recordRtt({ sessionId: "a" }, 50);
     expect(lag.getAverageTickLag({ sessionId: "a" })).toBeCloseTo(50 / TICK_TIME_MS);
   });
 
   it("averages multiple samples for one client", () => {
     const lag = new LagCompensation();
-    lag.setClientLatency({ sessionId: "a" }, 50);
-    lag.setClientLatency({ sessionId: "a" }, 80);
+    lag.recordRtt({ sessionId: "a" }, 50);
+    lag.recordRtt({ sessionId: "a" }, 80);
     expect(lag.getAverageTickLag({ sessionId: "a" })).toBeCloseTo((50 + 80) / 2 / TICK_TIME_MS);
   });
 
   it("tracks clients independently", () => {
     const lag = new LagCompensation();
-    lag.setClientLatency({ sessionId: "a" }, 50);
-    lag.setClientLatency({ sessionId: "b" }, 100);
+    lag.recordRtt({ sessionId: "a" }, 50);
+    lag.recordRtt({ sessionId: "b" }, 100);
     expect(lag.getAverageTickLag({ sessionId: "a" })).toBeCloseTo(50 / TICK_TIME_MS);
     expect(lag.getAverageTickLag({ sessionId: "b" })).toBeCloseTo(100 / TICK_TIME_MS);
   });
@@ -68,7 +68,7 @@ describe("LagCompensation rewind", () => {
       victim.ctrl.body.setTranslation({ x: tick, y: 1, z: 0 });
       lag.recordTick(tick, new Map([["shooter", shooter], ["victim", victim]]) as any);
     }
-    lag.setClientLatency({ sessionId: "shooter" }, 0.5 * TICK_TIME_MS);
+    lag.recordRtt({ sessionId: "shooter" }, 0.5 * TICK_TIME_MS);
     victim.ctrl.body.setTranslation({ x: 10, y: 1, z: 0 });
     const players = new Map([["shooter", shooter], ["victim", victim]]);
     lag.rewindPlayers(players as any, "shooter", { sessionId: "shooter" });
@@ -84,7 +84,7 @@ describe("LagCompensation rewind", () => {
       victim.ctrl.body.setTranslation({ x: tick, y: 1, z: 0 });
       lag.recordTick(tick, new Map([["shooter", shooter], ["victim", victim]]) as any);
     }
-    lag.setClientLatency({ sessionId: "shooter" }, 0);
+    lag.recordRtt({ sessionId: "shooter" }, 0);
     expect(lag.getRewindTick({ sessionId: "shooter" })).toBeLessThanOrEqual(10);
     expect(lag.getRewindTick({ sessionId: "shooter" })).toBeGreaterThanOrEqual(1);
   });
@@ -106,7 +106,7 @@ describe("LagCompensation rewind", () => {
 
     // targetTick = currentTick - tickLag - interpDelay
     // 10 - 1 - 1.5 = 7.5, so X should lerp from 7 to 8.
-    lag.setClientLatency({ sessionId: "shooter" }, TICK_TIME_MS);
+    lag.recordRtt({ sessionId: "shooter" }, TICK_TIME_MS);
     expect(CLIENT_INTERP_DELAY_TICKS).toBe(1.5);
 
     victim.ctrl.body.setTranslation({ x: 10, y: 1, z: 0 });
@@ -149,7 +149,7 @@ describe("LagCompensation rewind", () => {
       victim.ctrl.body.setTranslation({ x: tick, y: 1, z: 0 });
       lag.recordTick(tick, new Map([["shooter", shooter], ["victim", victim]]) as any);
     }
-    lag.setClientLatency({ sessionId: "shooter" }, 0);
+    lag.recordRtt({ sessionId: "shooter" }, 0);
     victim.ctrl.body.setTranslation({ x: 10, y: 1, z: 0 });
     const players = new Map([["shooter", shooter], ["victim", victim]]);
     lag.rewindPlayers(players as any, "shooter", { sessionId: "shooter" });
@@ -165,7 +165,7 @@ describe("LagCompensation rewind", () => {
       victim.ctrl.body.setTranslation({ x: tick, y: 1, z: 0 });
       lag.recordTick(tick, new Map([["shooter", shooter], ["victim", victim]]) as any);
     }
-    lag.setClientLatency({ sessionId: "shooter" }, 5000);
+    lag.recordRtt({ sessionId: "shooter" }, 1900);
     expect(MAX_REWIND_MS).toBe(250);
     const target = lag.getRewindTick({ sessionId: "shooter" });
     expect(target).toBeCloseTo(40 - MAX_REWIND_TICKS - CLIENT_INTERP_DELAY_TICKS);
@@ -177,7 +177,7 @@ describe("LagCompensation rewind", () => {
     const shooter = mockPlayer(0, 1, 0);
     const victim = mockPlayer(5, 1, 0);
     lag.recordTick(100, new Map([["shooter", shooter], ["victim", victim]]) as any);
-    lag.setClientLatency({ sessionId: "shooter" }, 200);
+    lag.recordRtt({ sessionId: "shooter" }, 200);
     expect(lag.getRewindTick({ sessionId: "shooter" })).toBe(100);
   });
 
@@ -195,36 +195,15 @@ describe("LagCompensation rewind", () => {
     }).toThrow("raycast failed");
     expect(victim.ctrl.body.translation()).toEqual({ x: 9, y: 1, z: 0 });
   });
-
-  it("samples the shooter body from the same rewind tick", () => {
-    const lag = new LagCompensation();
-    const shooter = mockPlayer(0, 1, 0);
-    const victim = mockPlayer(0, 1, 0);
-    for (let tick = 1; tick <= 10; tick++) {
-      shooter.ctrl.body.setTranslation({ x: tick, y: 1, z: 0 });
-      victim.ctrl.body.setTranslation({ x: 100 + tick, y: 1, z: 0 });
-      lag.recordTick(tick, new Map([["shooter", shooter], ["victim", victim]]) as any);
-    }
-    lag.setClientLatency({ sessionId: "shooter" }, TICK_TIME_MS);
-    const tick = lag.getRewindTick({ sessionId: "shooter" });
-    expect(tick).toBeCloseTo(7.5);
-    expect(lag.getInterpolatedPosition("shooter", tick)!.x).toBeCloseTo(7.5);
-  });
 });
 
 describe("LagCompensation RTT", () => {
-  it("converts a server-owned RTT sample to one-way tick lag", () => {
-    const lag = new LagCompensation();
-    lag.recordRtt({ sessionId: "a" }, 100);
-    expect(lag.getAverageTickLag({ sessionId: "a" })).toBeCloseTo(50 / TICK_TIME_MS);
-  });
-
   it("ignores invalid RTT samples", () => {
     const lag = new LagCompensation();
     lag.recordRtt({ sessionId: "a" }, 80);
     lag.recordRtt({ sessionId: "a" }, -10);
     lag.recordRtt({ sessionId: "a" }, Number.NaN);
     lag.recordRtt({ sessionId: "a" }, 10_000);
-    expect(lag.getAverageTickLag({ sessionId: "a" })).toBeCloseTo(40 / TICK_TIME_MS);
+    expect(lag.getAverageTickLag({ sessionId: "a" })).toBeCloseTo(80 / TICK_TIME_MS);
   });
 });

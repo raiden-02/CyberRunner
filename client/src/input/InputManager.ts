@@ -149,7 +149,16 @@ export class InputManager {
     document.addEventListener("keydown", this.handleKeyDown);
     document.addEventListener("keyup", this.handleKeyUp);
     document.addEventListener("wheel", this.handleWheel);
+    window.addEventListener("blur", this.handleBlur);
   }
+
+  /** Keys released while another window has focus never send keyup here. */
+  private handleBlur = (): void => {
+    if (this.isActionKeyDown("interact")) this.onSpikeCancel?.();
+    this.keys = {};
+    this.isMouseDown = false;
+    this.isRightMouseDown = false;
+  };
 
   private handleContextMenu = (e: MouseEvent): void => {
     e.preventDefault();
@@ -355,5 +364,6 @@ export class InputManager {
     document.removeEventListener("keydown", this.handleKeyDown);
     document.removeEventListener("keyup", this.handleKeyUp);
     document.removeEventListener("wheel", this.handleWheel);
+    window.removeEventListener("blur", this.handleBlur);
   }
 }

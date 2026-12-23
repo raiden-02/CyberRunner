@@ -1,18 +1,13 @@
-import RAPIER from "@dimforge/rapier3d-compat";
+import type RAPIER from "@dimforge/rapier3d-compat";
 import { sanitizeAimDir, shotOriginFromBody } from "../net/shot-origin.js";
 import type { PlayerRuntime } from "../player-runtime.js";
 import { HealthSystem } from "./health-system.js";
 import { WeaponSystem } from "./weapon-system.js";
-import { getWeaponConfig } from "@shared/weapons/weapon-config.js";
+import { calculateExplosionDamage, getWeaponConfig } from "@shared/weapons/weapon-config.js";
+import type { BreakableCoverField } from "./breakable-cover.js";
 import type { LagCompensation } from "./lag-compensation.js";
 import type { ProjectileManager } from "./projectile-system.js";
-import type { HitboxRegistry, BodyPart } from "../physics/hitbox-system.js";
-
-export type BreakableRuntime = {
-  id: number;
-  hp: number;
-  collider: RAPIER.Collider;
-};
+import type { BodyPart } from "../physics/hitbox-system.js";
 
 export type CombatBroadcast = (type: string, message?: unknown) => void;
 
@@ -52,36 +47,13 @@ function applyCombatHit(
   }
 }
 
-export function applyBreakableDamage(
-  world: RAPIER.World,
-  breakablesByHandle: Map<number, BreakableRuntime>,
-  breakablesById: Map<number, BreakableRuntime>,
-  colliderHandle: number,
-  damage: number,
-  broadcast: CombatBroadcast,
-): void {
-  const runtime = breakablesByHandle.get(colliderHandle);
-  if (!runtime) return;
-
-  runtime.hp -= damage;
-  if (runtime.hp > 0) return;
-
-  world.removeCollider(runtime.collider, false);
-  breakablesByHandle.delete(colliderHandle);
-  breakablesById.delete(runtime.id);
-
-  broadcast("breakable_destroyed", { id: runtime.id });
-}
-
 export function processFiringPlayers(
   players: Map<string, PlayerRuntime>,
   world: RAPIER.World,
   now: number,
   lagCompensation: LagCompensation,
-  hitboxRegistry: HitboxRegistry,
   projectileManager: ProjectileManager,
-  breakablesByHandle: Map<number, BreakableRuntime>,
-  breakablesById: Map<number, BreakableRuntime>,
+  breakables: BreakableCoverField,
   broadcast: CombatBroadcast,
   onPlayerKill: (victimId: string, killerId: string) => void,
 ): void {
@@ -93,11 +65,9 @@ export function processFiringPlayers(
     if (!aim) continue;
 
     const rewindClient = { sessionId };
-    const rewindTick = lagCompensation.getRewindTick(rewindClient);
-    const histPos = lagCompensation.getInterpolatedPosition(sessionId, rewindTick);
-    const currentPos = player.ctrl.body.translation();
-    const bodyPos = histPos ?? { x: currentPos.x, y: currentPos.y, z: currentPos.z };
-    const origin = shotOriginFromBody(bodyPos, aim);
+    // Only targets are rewound. The shooter predicts their own movement, so the
+    // server reaches the pose they fired from just as the shot arrives.
+    const origin = shotOriginFromBody(player.ctrl.body.translation(), aim);
 
     const shotResult = lagCompensation.withRewoundWorld(
       players,
@@ -112,7 +82,6 @@ export function processFiringPlayers(
         aim,
         players,
         now,
-        hitboxRegistry,
       ),
     );
 
@@ -126,6 +95,7 @@ export function processFiringPlayers(
     player.schema.nextFireTime = WeaponSystem.computeNextFireTime(
       player.schema.equippedWeapon,
       now,
+      player.schema.nextFireTime,
     );
 
     if (shotResult.shotMsg) {
@@ -173,18 +143,8 @@ export function processFiringPlayers(
       );
     }
 
-    if (shotResult.hitColliderHandle !== undefined && !shotResult.hitPlayerId) {
-      const hitDamage = shotResult.hitDamage ?? 0;
-      if (hitDamage > 0) {
-        applyBreakableDamage(
-          world,
-          breakablesByHandle,
-          breakablesById,
-          shotResult.hitColliderHandle,
-          hitDamage,
-          broadcast,
-        );
-      }
+    for (const hit of shotResult.worldHits ?? []) {
+      breakables.damageCollider(hit.colliderHandle, hit.damage);
     }
   }
 }
@@ -194,6 +154,7 @@ export function updateProjectiles(
   world: RAPIER.World,
   players: Map<string, PlayerRuntime>,
   projectileManager: ProjectileManager,
+  breakables: BreakableCoverField,
   broadcast: CombatBroadcast,
   onPlayerKill: (victimId: string, killerId: string) => void,
 ): void {
@@ -218,6 +179,10 @@ export function updateProjectiles(
           onPlayerKill,
         );
       }
+      const { damage, explosionRadius, explosionMinDamage } = weaponConfig;
+      breakables.damageArea(position, (distance) =>
+        calculateExplosionDamage(damage, distance, explosionRadius, explosionMinDamage),
+      );
       broadcast("explosion", {
         position,
         radius: weaponConfig.explosionRadius,

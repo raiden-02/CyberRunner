@@ -1,6 +1,6 @@
 import { GameRenderer, DEFAULT_BLOOM_CONFIG } from "./GameRenderer.js";
 import { InputManager } from "../input/InputManager.js";
-import { NetworkManager } from "../network/NetworkManager.js";
+import { NetworkManager, type GameOverMessage } from "../network/NetworkManager.js";
 import { LocalPlayer } from "../player/LocalPlayer.js";
 import { RemotePlayers } from "../player/RemotePlayers.js";
 import { HUD } from "../ui/HUD.js";
@@ -69,7 +69,9 @@ export class Game {
   private skybox: Skybox;
   private currentMap: GameplayMapDefinition | null = null;
   private hostId: string = "";
-  private onReturnToMenu: (() => void) | null = null;
+  private onReturnToMenu: ((notice?: string) => void) | null = null;
+  private entered = false;
+  private gameOver: GameOverMessage | null = null;
   private pauseMenu: PauseMenu;
   private pointerLockChangeHandler: () => void;
   private audioManager: AudioManager;
@@ -94,6 +96,7 @@ export class Game {
   private currentFov = 75;
   private userProfile: UserProfile | null = null;
   private activeSlot = 0;
+  private destroyedBreakables: ReadonlySet<number> = new Set();
 
   constructor() {
     this.renderer = new GameRenderer(DEFAULT_BLOOM_CONFIG, SHOOT_HOUSE_NEON_LIGHTING_CONFIG);
@@ -283,6 +286,14 @@ export class Game {
 
     this.network.onHostChanged = (msg) => {
       this.hostId = msg.newHostId;
+      if (this.gameOver) this.showGameOver(this.gameOver);
+    };
+
+    this.network.onConnectionLost = () => {
+      // Before the match is entered, start() fails and reports it.
+      if (!this.entered) return;
+      this.stop();
+      this.onReturnToMenu?.("Connection to the match was lost.");
     };
 
     this.network.onError = (err) => {
@@ -365,10 +376,6 @@ export class Game {
       }
     };
 
-    this.network.onBreakableDestroyed = (msg) => {
-      this.level?.destroyBreakable(msg.id);
-    };
-
     this.network.onLobbyState = (msg) => {
       if (msg.lobbyState === "waiting") {
         this.matchOverlays.removeGameOver();
@@ -405,18 +412,12 @@ export class Game {
     };
 
     this.network.onGameOver = (msg) => {
-      const myTeam = this.network.state?.players?.get(this.network.sessionId)?.teamId;
-      this.matchOverlays.showGameOver(
-        msg,
-        this.network.sessionId,
-        this.hostId,
-        () => this.network.sendRestartGame(),
-        () => this.network.sendDisbandLobby(),
-        myTeam,
-      );
+      this.gameOver = msg;
+      this.showGameOver(msg);
     };
 
     this.network.onGameRestarted = () => {
+      this.gameOver = null;
       this.matchOverlays.removeGameOver();
     };
 
@@ -448,7 +449,20 @@ export class Game {
     });
   }
 
-  public setOnReturnToMenu(callback: () => void): void {
+  private showGameOver(msg: GameOverMessage): void {
+    const myTeam = this.network.state?.players?.get(this.network.sessionId)?.teamId;
+    this.matchOverlays.showGameOver(
+      msg,
+      this.network.sessionId,
+      this.hostId,
+      () => this.network.sendRestartGame(),
+      () => this.network.sendDisbandLobby(),
+      myTeam,
+    );
+  }
+
+  /** `notice` explains a return the player did not ask for. */
+  public setOnReturnToMenu(callback: (notice?: string) => void): void {
     this.onReturnToMenu = callback;
   }
 
@@ -510,6 +524,7 @@ export class Game {
 
     await this.applyAuthoritativeMap();
 
+    this.entered = true;
     this.updateCameraRotation();
     this.animate();
   }
@@ -584,6 +599,16 @@ export class Game {
     const myId = this.network.sessionId;
     if (!players || !myId) return undefined;
     return players.get(myId);
+  }
+
+  private syncBreakables(): void {
+    const destroyed = new Set(this.network.state?.destroyedBreakables ?? []);
+    if (destroyed.size === this.destroyedBreakables.size && [...destroyed].every((id) => this.destroyedBreakables.has(id))) {
+      return;
+    }
+    this.destroyedBreakables = destroyed;
+    this.level?.setDestroyedBreakables(destroyed);
+    this.localPlayer.setDestroyedBreakables(destroyed);
   }
 
   private syncLocalLifeState(): void {
@@ -662,6 +687,7 @@ export class Game {
     this.input.updateRecoil(dt);
     this.input.updateAutoRun(dt);
     this.updateCameraRotation();
+    this.syncBreakables();
     this.syncLocalLifeState();
     this.stepSimulationTicks(dt);
     const inputState = this.input.peekState();
@@ -821,6 +847,8 @@ export class Game {
   public stop(): void {
     if (!this.running) return;
     this.running = false;
+    this.network.disconnect();
+    this.matchOverlays.removeGameOver();
 
     if (this.rafId !== undefined) {
       cancelAnimationFrame(this.rafId);

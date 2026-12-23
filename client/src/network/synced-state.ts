@@ -31,6 +31,7 @@ export type SyncedPlayerMap = {
 
 export type SyncedGameState = {
   mapId?: string;
+  destroyedBreakables?: Iterable<number>;
   gameMode?: string;
   scoreLimit?: number;
   timeRemaining?: number;

@@ -78,7 +78,7 @@ The camera flythrough is presentation only. The scripted playtest is an offline 
 4. Server queues it (max 24), applies one command per sim tick, writes `PlayerState`, acks `lastProcessedInputSeq`.
 5. Client restores the snapshot for that ack, applies the server pose, replays leftovers once, then smooths the camera.
 
-Firing uses a 13-byte `fire_bin`. Shot origin comes from rewind history (RTT/2 plus 1.5 ticks, capped at 250 ms). Aim is client-originated and sanitized. Shared `CharacterController`, capsule, and shoot-house colliders live in `shared/`.
+Firing uses a 13-byte `fire_bin`. The shot starts from the shooter's current server pose. Targets are rewound to what the shooter saw (RTT, capped at 250 ms, plus 1.5 ticks). Aim is client-originated and sanitized. Shared `CharacterController`, capsule, and shoot-house colliders live in `shared/`.
 
 ## Measured results
 

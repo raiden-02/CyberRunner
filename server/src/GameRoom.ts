@@ -15,7 +15,7 @@ import { HealthSystem } from "./systems/health-system.js";
 import { WeaponSystem } from "./systems/weapon-system.js";
 import { DEFAULT_PRIMARY_WEAPON, DEFAULT_SECONDARY_WEAPON, getWeaponConfig, isValidWeapon } from "@shared/weapons/weapon-config.js";
 import { startingLives } from "./game-modes/game-mode-config.js";
-import { createHitboxes, removeHitboxes, HitboxRegistry } from "./physics/hitbox-system.js";
+import { createHitboxes } from "./physics/hitbox-system.js";
 import RAPIER from "@dimforge/rapier3d-compat";
 import { calculateSpawnFacing } from "@shared/world/map-types.js";
 import { assertCreatedRoomMode, resolveCreatedRoomMap } from "./room-map.js";
@@ -39,8 +39,8 @@ import { ExploreMode } from "./game-modes/explore-mode.js";
 import {
   processFiringPlayers,
   updateProjectiles,
-  type BreakableRuntime,
 } from "./systems/combat-tick.js";
+import { BreakableCoverField } from "./systems/breakable-cover.js";
 import { MatchLifecycle } from "./match/match-lifecycle.js";
 
 const TICK_RATE = FIXED_TICK_HZ;
@@ -56,9 +56,7 @@ export class GameRoom extends Room<{ state: GameState }> {
   private world!: RAPIER.World;
   private players = new Map<string, PlayerRuntime>();
   private maxPlayers = DEFAULT_MAX_PLAYERS;
-  private breakablesByHandle = new Map<number, BreakableRuntime>();
-  private breakablesById = new Map<number, BreakableRuntime>();
-  private hitboxRegistry = new HitboxRegistry();
+  private breakables!: BreakableCoverField;
   private gameMode!: BaseGameMode;
   private lagCompensation = new LagCompensation();
   private rttChallenges = new RttChallengeBook();
@@ -110,6 +108,7 @@ export class GameRoom extends Room<{ state: GameState }> {
       placePlayerAt: (player, x, y, z) => room.placePlayerAt(player, x, y, z),
       pickSpawnPoint: (sessionId) => room.pickSpawnPoint(sessionId),
       get map() { return room.map; },
+      resetBreakables: () => room.breakables.reset(),
     });
   }
 
@@ -168,25 +167,24 @@ export class GameRoom extends Room<{ state: GameState }> {
 
     const { breakableColliders } = buildMapColliders(RAPIER, this.world, this.map);
 
-    breakableColliders.forEach((collider, idx) => {
-      const b = this.map.breakables[idx];
-      const runtime: BreakableRuntime = {
-        id: idx,
-        hp: b.hp,
-        collider,
-      };
-      this.breakablesByHandle.set(collider.handle, runtime);
-      this.breakablesById.set(idx, runtime);
-    });
+    this.breakables = new BreakableCoverField(
+      this.map.breakables,
+      breakableColliders,
+      this.state.destroyedBreakables,
+    );
 
     this.projectileManager = new ProjectileManager();
     this.match = this.bindMatch();
 
     this.running = true;
-    this.setTimestep((_deltaTime) => {
+    // Lag compensation assumes clients draw poses about 1.5 ticks old, so send every tick.
+    this.patchRate = 1000 / TICK_RATE;
+    // Each update advances exactly FIXED_DT. Catching up on late timers keeps the
+    // simulation at wall-clock speed, in step with client input.
+    this.setFixedTimestep(() => {
       if (!this.running) return;
       this.update();
-    }, 1000 / TICK_RATE);
+    }, TICK_RATE);
 
     this.onMessage("input_bin", (client, raw: Uint8Array | ArrayBuffer) => {
       const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
@@ -199,7 +197,6 @@ export class GameRoom extends Room<{ state: GameState }> {
       if (!this.gameplayActive()) return;
       const player = this.players.get(client.sessionId);
       if (!player) return;
-      if (player.schema.reloading) return;
 
       const { primaryWeaponId, secondaryWeaponId } = player.schema;
       let newWeapon: string | null = null;
@@ -429,7 +426,7 @@ export class GameRoom extends Room<{ state: GameState }> {
       );
 
       const ctrl = new CharacterController(body, collider, controller);
-      const hitboxes = createHitboxes(this.world, body, client.sessionId, this.hitboxRegistry);
+      const hitboxes = createHitboxes(this.world, body);
       const runtime = createPlayerRuntime(ctrl, schema, hitboxes);
       refillAmmo(runtime);
       this.players.set(client.sessionId, runtime);
@@ -460,27 +457,22 @@ export class GameRoom extends Room<{ state: GameState }> {
   }
 
   onLeave(client: Client) {
+    if (client.sessionId === this.hostId) {
+      this.match.transferHost();
+    }
+    this.match.handlePlayerLeave(client.sessionId);
+
     this.state.players.delete(client.sessionId);
     const player = this.players.get(client.sessionId);
     if (player) {
-      removeHitboxes(player.hitboxes);
       this.world.removeCollider(player.ctrl.collider, false);
       this.world.removeRigidBody(player.ctrl.body);
     }
     this.players.delete(client.sessionId);
-    this.gameMode.removePlayer(client.sessionId);
     this.lagCompensation.removePlayer(client.sessionId);
     this.rttChallenges.clear(client.sessionId);
 
-    const sdMode = this.getSDMode();
-    if (sdMode) {
-      sdMode.getTeamManager().removePlayer(client.sessionId);
-    }
     LobbyService.updatePlayerCount(this.roomId, this.clients.length);
-
-    if (client.sessionId === this.hostId) {
-      this.match.transferHost();
-    }
 
     if (this.getSDMode()) {
       this.match.broadcastLobbyState();
@@ -636,6 +628,7 @@ export class GameRoom extends Room<{ state: GameState }> {
       this.world,
       this.players,
       this.projectileManager,
+      this.breakables,
       (type, message) => this.broadcast(type, message),
       (victimId, killerId) => this.match.handlePlayerKill(victimId, killerId),
     );
@@ -662,10 +655,8 @@ export class GameRoom extends Room<{ state: GameState }> {
       this.world,
       now,
       this.lagCompensation,
-      this.hitboxRegistry,
       this.projectileManager,
-      this.breakablesByHandle,
-      this.breakablesById,
+      this.breakables,
       (type, message) => this.broadcast(type, message),
       (victimId, killerId) => this.match.handlePlayerKill(victimId, killerId),
     );

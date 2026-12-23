@@ -5,32 +5,7 @@ import type { BodyPartHit } from "../net/messages.js";
 
 export type BodyPart = BodyPartHit;
 
-export interface HitboxSet {
-  bodyHandle: number;
-  colliders: Map<number, BodyPart>;
-  registry: HitboxRegistry;
-}
-
-// Room-scoped hitbox registry to avoid cross-room collider handle collisions
-export class HitboxRegistry {
-  private registry = new Map<number, { playerId: string; bodyPart: BodyPart }>();
-
-  get(colliderHandle: number): { playerId: string; bodyPart: BodyPart } | undefined {
-    return this.registry.get(colliderHandle);
-  }
-
-  set(colliderHandle: number, info: { playerId: string; bodyPart: BodyPart }): void {
-    this.registry.set(colliderHandle, info);
-  }
-
-  delete(colliderHandle: number): void {
-    this.registry.delete(colliderHandle);
-  }
-
-  clear(): void {
-    this.registry.clear();
-  }
-}
+export type Hitbox = { collider: RAPIER.Collider; bodyPart: BodyPart };
 
 export function getDamageMultiplier(bodyPart: BodyPart): number {
   switch (bodyPart) {
@@ -56,15 +31,11 @@ function createSensorCollider(
   return world.createCollider(desc, parentBody);
 }
 
+/** Hitboxes belong to the player's body, so removing the body removes them. */
 export function createHitboxes(
   world: RAPIER.World,
   parentBody: RAPIER.RigidBody,
-  playerId: string,
-  registry: HitboxRegistry
-): HitboxSet {
-  const colliders = new Map<number, BodyPart>();
-  const bodyHandle = parentBody.handle;
-
+): Hitbox[] {
   const parts: Array<{ desc: RAPIER.ColliderDesc; part: BodyPart }> = [
     { desc: RAPIER.ColliderDesc.ball(HITBOX.Head.radius).setTranslation(0, HITBOX.Head.offsetY, 0), part: "head" },
     { desc: RAPIER.ColliderDesc.cuboid(HITBOX.UpperTorso.halfExtents.x, HITBOX.UpperTorso.halfExtents.y, HITBOX.UpperTorso.halfExtents.z).setTranslation(0, HITBOX.UpperTorso.offsetY, 0), part: "upperTorso" },
@@ -75,17 +46,8 @@ export function createHitboxes(
     { desc: RAPIER.ColliderDesc.capsule(HITBOX.Leg.halfHeight, HITBOX.Leg.radius).setTranslation(HITBOX.Leg.offsetX, HITBOX.Leg.offsetY, 0), part: "rightLeg" },
   ];
 
-  for (const { desc, part } of parts) {
-    const collider = createSensorCollider(world, parentBody, desc);
-    colliders.set(collider.handle, part);
-    registry.set(collider.handle, { playerId, bodyPart: part });
-  }
-
-  return { bodyHandle, colliders, registry };
-}
-
-export function removeHitboxes(hitboxSet: HitboxSet): void {
-  for (const handle of hitboxSet.colliders.keys()) {
-    hitboxSet.registry.delete(handle);
-  }
+  return parts.map(({ desc, part }) => ({
+    collider: createSensorCollider(world, parentBody, desc),
+    bodyPart: part,
+  }));
 }

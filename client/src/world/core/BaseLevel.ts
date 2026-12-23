@@ -300,20 +300,9 @@ export abstract class BaseLevel {
     }
   }
 
-  /**
-   * Destroy a breakable object by ID
-   */
-  public destroyBreakable(id: number): void {
-    const mesh = this.breakableMeshes.get(id);
-    if (!mesh) return;
-    this.scene.remove(mesh);
-    mesh.geometry.dispose();
-    (mesh.material as THREE.Material).dispose();
-    this.breakableMeshes.delete(id);
-
-    // Remove from meshes array
-    const idx = this.meshes.indexOf(mesh);
-    if (idx !== -1) this.meshes.splice(idx, 1);
+  /** Hides destroyed breakables. Any id no longer in the set is shown again. */
+  public setDestroyedBreakables(destroyed: ReadonlySet<number>): void {
+    for (const [id, mesh] of this.breakableMeshes) mesh.visible = !destroyed.has(id);
   }
 
   /**

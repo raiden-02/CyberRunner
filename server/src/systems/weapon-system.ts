@@ -4,10 +4,14 @@ import {
   getWeaponConfig, 
   calculateDamageFalloff, 
   calculateExplosionDamage,
-  generatePelletSpread 
+  generatePelletSpread,
+  type WeaponConfig,
 } from '@shared/weapons/weapon-config.js';
+import { FIXED_DT } from '@shared/net/fixed-tick.js';
 import { ShotFiredMsg } from '../net/messages.js';
-import { getDamageMultiplier, HitboxRegistry, type BodyPart } from '../physics/hitbox-system.js';
+import { COLLISION_GROUPS } from '@shared/physics/collision-groups.js';
+import { getDamageMultiplier, type BodyPart } from '../physics/hitbox-system.js';
+import type { PlayerRuntime } from '../player-runtime.js';
 
 export interface HitResult {
   hit: boolean;
@@ -20,6 +24,31 @@ export interface HitResult {
   colliderHandle?: number;
 }
 
+type HitboxHit = {
+  playerId: string;
+  bodyPart: BodyPart;
+  collider: RAPIER.Collider;
+  distance: number;
+  normal: { x: number; y: number; z: number };
+};
+
+/** A head this close behind the first hitbox struck still counts as a headshot. */
+const HEADSHOT_PRIORITY_DEPTH = 0.3;
+
+/** A ray that stopped on world geometry instead of a player. */
+export interface WorldHit {
+  colliderHandle: number;
+  damage: number;
+}
+
+function worldHitOf(hit: HitResult, config: WeaponConfig): WorldHit | null {
+  if (hit.playerId || hit.colliderHandle === undefined) return null;
+  return {
+    colliderHandle: hit.colliderHandle,
+    damage: config.damage * calculateDamageFalloff(hit.distance ?? 0, config.damageFalloff),
+  };
+}
+
 export class WeaponSystem {
   static canFire(player: PlayerState, serverTime: number): boolean {
     if (player.isDead) return false;
@@ -29,122 +58,78 @@ export class WeaponSystem {
     return true;
   }
 
-  static computeNextFireTime(weaponId: string, currentTime: number): number {
+  /**
+   * A shot fires on the first tick at or after it is due. Scheduling the next one
+   * from the due time, not the tick, keeps the average at the configured RPM
+   * instead of rounding every interval up to a whole tick.
+   */
+  static computeNextFireTime(weaponId: string, currentTime: number, dueTime: number): number {
     const config = getWeaponConfig(weaponId);
     if (!config) return currentTime;
-    const fireInterval = 60 / config.roundsPerMinute;
-    return currentTime + fireInterval;
+    const heldSinceLastShot = currentTime - dueTime < FIXED_DT;
+    return (heldSinceLastShot ? dueTime : currentTime) + 60 / config.roundsPerMinute;
   }
 
+  /**
+   * Nearest thing along the ray: map geometry or a live player's hitbox.
+   *
+   * Hitboxes are cast one by one, not through a world query. World queries use an
+   * index that only refreshes on `world.step()`, so they miss players that lag
+   * compensation has just moved.
+   */
   static performHitscan(
     world: RAPIER.World,
     origin: { x: number; y: number; z: number },
     direction: { x: number; y: number; z: number },
     maxDistance: number,
-    players: Map<string, { schema: PlayerState; ctrl: any }>,
+    players: Map<string, PlayerRuntime>,
     shooterId: string,
-    hitboxRegistry: HitboxRegistry
   ): HitResult {
-    const len = Math.sqrt(direction.x ** 2 + direction.y ** 2 + direction.z ** 2);
+    const len = Math.hypot(direction.x, direction.y, direction.z);
     if (len === 0) return { hit: false };
-    
-    const dir = { x: direction.x / len, y: direction.y / len, z: direction.z / len };
+    const ray = new RAPIER.Ray(origin, { x: direction.x / len, y: direction.y / len, z: direction.z / len });
 
-    const shooter = players.get(shooterId);
-    if (!shooter) return { hit: false };
-    
-    // Exclude all player capsules and shooter's own hitboxes
-    const excludedHandles = new Set<number>();
-    for (const [, playerData] of players) {
-      if (playerData.ctrl?.collider?.handle !== undefined) {
-        excludedHandles.add(playerData.ctrl.collider.handle);
+    const wall = world.castRayAndGetNormal(ray, maxDistance, false, undefined, COLLISION_GROUPS.PROJECTILE);
+    const reach = wall?.timeOfImpact ?? maxDistance;
+
+    let nearest: HitboxHit | null = null;
+    let nearestHead: HitboxHit | null = null;
+    for (const [playerId, player] of players) {
+      if (playerId === shooterId || player.schema.isDead) continue;
+      for (const { collider, bodyPart } of player.hitboxes) {
+        const hit = collider.castRayAndGetNormal(ray, reach, false);
+        if (!hit) continue;
+        const candidate = { playerId, bodyPart, collider, distance: hit.timeOfImpact, normal: hit.normal };
+        if (!nearest || candidate.distance < nearest.distance) nearest = candidate;
+        if (bodyPart === "head" && (!nearestHead || candidate.distance < nearestHead.distance)) {
+          nearestHead = candidate;
+        }
       }
     }
-    const shooterData = players.get(shooterId) as any;
-    if (shooterData?.hitboxes?.colliders) {
-      for (const handle of shooterData.hitboxes.colliders.keys()) {
-        excludedHandles.add(handle);
-      }
-    }
-    
-    const ray = new RAPIER.Ray(origin, dir);
-    type HitInfo = { collider: RAPIER.Collider; toi: number; normal: { x: number; y: number; z: number } };
-    const hits: HitInfo[] = [];
-    
-    world.intersectionsWithRay(ray, maxDistance, false, (intersection) => {
-      if (excludedHandles.has(intersection.collider.handle)) return true;
-      hits.push({
-        collider: intersection.collider,
-        toi: intersection.timeOfImpact,
-        normal: intersection.normal || { x: 0, y: 0, z: 0 }
-      });
-      return true;
-    });
-    
-    if (hits.length === 0) return { hit: false };
 
-    hits.sort((a, b) => a.toi - b.toi);
-    const closestHit = hits[0];
-    const closestToi = closestHit.toi;
-    const closestHitboxInfo = hitboxRegistry.get(closestHit.collider.handle);
-    
-    // If closest hit is world geometry (not a player hitbox), stop here - no wall penetration
-    if (!closestHitboxInfo) {
-      const hitPoint = ray.pointAt(closestToi);
+    if (nearest) {
+      const hit = nearestHead && nearestHead.distance <= nearest.distance + HEADSHOT_PRIORITY_DEPTH
+        ? nearestHead
+        : nearest;
       return {
         hit: true,
-        distance: closestToi,
-        point: { x: hitPoint.x, y: hitPoint.y, z: hitPoint.z },
-        normal: { x: closestHit.normal.x, y: closestHit.normal.y, z: closestHit.normal.z },
-        colliderHandle: closestHit.collider.handle
+        playerId: hit.playerId,
+        bodyPart: hit.bodyPart,
+        damageMultiplier: getDamageMultiplier(hit.bodyPart),
+        distance: hit.distance,
+        point: ray.pointAt(hit.distance),
+        normal: hit.normal,
+        colliderHandle: hit.collider.handle,
       };
     }
-    
-    // Closest hit is a player hitbox - prefer headshots within tolerance
-    const PRIORITY_TOLERANCE = 0.3;
-    let bestHit = closestHit;
-    let bestHitboxInfo = closestHitboxInfo;
-    
-    for (const hit of hits) {
-      if (hit.toi > closestToi + PRIORITY_TOLERANCE) break;
-      const hitboxInfo = hitboxRegistry.get(hit.collider.handle);
-      // Only consider player hitboxes, not world geometry
-      if (hitboxInfo?.bodyPart === "head") {
-        bestHit = hit;
-        bestHitboxInfo = hitboxInfo;
-        break;
-      }
-    }
-    
-    const bestToi = bestHit.toi;
-    const hitPoint = ray.pointAt(bestToi);
-    const collider = bestHit.collider;
-    const normal = bestHit.normal;
-    
-    if (bestHitboxInfo) {
-      const hitPlayerId = bestHitboxInfo.playerId;
-      const hitPlayer = players.get(hitPlayerId);
-      
-      if (hitPlayerId !== shooterId && hitPlayer && !hitPlayer.schema.isDead) {
-        return {
-          hit: true,
-          playerId: hitPlayerId,
-          bodyPart: bestHitboxInfo.bodyPart,
-          damageMultiplier: getDamageMultiplier(bestHitboxInfo.bodyPart),
-          distance: bestToi,
-          point: { x: hitPoint.x, y: hitPoint.y, z: hitPoint.z },
-          normal: { x: normal.x, y: normal.y, z: normal.z },
-          colliderHandle: collider.handle
-        };
-      }
-    }
 
+    if (!wall) return { hit: false };
     return {
       hit: true,
-      distance: bestToi,
-      point: { x: hitPoint.x, y: hitPoint.y, z: hitPoint.z },
-      normal: { x: normal.x, y: normal.y, z: normal.z },
-      colliderHandle: collider.handle
+      distance: wall.timeOfImpact,
+      point: ray.pointAt(wall.timeOfImpact),
+      normal: wall.normal,
+      colliderHandle: wall.collider.handle,
     };
   }
 
@@ -167,16 +152,14 @@ export class WeaponSystem {
     shooterId: string,
     origin: { x: number; y: number; z: number },
     direction: { x: number; y: number; z: number },
-    players: Map<string, { schema: PlayerState; ctrl: any }>,
+    players: Map<string, PlayerRuntime>,
     serverTime: number,
-    hitboxRegistry: HitboxRegistry
   ): {
     shotFired: boolean;
     hitPlayerId?: string;
     damage?: number;
     bodyPart?: BodyPart;
-    hitColliderHandle?: number;
-    hitDamage?: number;
+    worldHits?: WorldHit[];
     shotMsg?: ShotFiredMsg;
     // Multi-hit support for shotguns
     multiHits?: Array<{ playerId: string; damage: number; bodyPart?: BodyPart }>;
@@ -196,12 +179,12 @@ export class WeaponSystem {
     if (config.type === "hitscan") {
       if (config.pelletCount && config.pelletCount > 1) {
         return WeaponSystem.processShotgunShot(
-          world, shooterId, origin, direction, players, serverTime, config, hitboxRegistry
+          world, shooterId, origin, direction, players, serverTime, config
         );
       }
       
       const hitResult = WeaponSystem.performHitscan(
-        world, origin, direction, config.range, players, shooterId, hitboxRegistry
+        world, origin, direction, config.range, players, shooterId
       );
 
       if (hitResult.hit && hitResult.playerId) {
@@ -227,7 +210,6 @@ export class WeaponSystem {
           hitPlayerId: hitResult.playerId,
           damage,
           bodyPart: hitResult.bodyPart,
-          hitColliderHandle: hitResult.colliderHandle,
           shotMsg: {
             shooterId,
             weaponId: config.id,
@@ -239,9 +221,10 @@ export class WeaponSystem {
         };
       }
 
+      const worldHit = worldHitOf(hitResult, config);
       return {
         shotFired: true,
-        hitColliderHandle: hitResult.colliderHandle,
+        worldHits: worldHit ? [worldHit] : undefined,
         shotMsg: { shooterId, weaponId: config.id, origin, direction, timestamp: serverTime }
       };
     }
@@ -267,22 +250,24 @@ export class WeaponSystem {
     shooterId: string,
     origin: { x: number; y: number; z: number },
     direction: { x: number; y: number; z: number },
-    players: Map<string, { schema: PlayerState; ctrl: any }>,
+    players: Map<string, PlayerRuntime>,
     serverTime: number,
     config: ReturnType<typeof getWeaponConfig>,
-    hitboxRegistry: HitboxRegistry
   ): ReturnType<typeof WeaponSystem.processShot> {
     if (!config) return { shotFired: false };
     
     const pelletCount = config.pelletCount || 8;
     const spreadAngle = config.spreadAngle || 5.0;
     const pelletDirs = generatePelletSpread(direction, pelletCount, spreadAngle);
+    const worldHits: WorldHit[] = [];
     const playerDamage = new Map<string, { total: number; bodyPart?: BodyPart; hitCount: number }>();
     
     for (const pelletDir of pelletDirs) {
       const hitResult = WeaponSystem.performHitscan(
-        world, origin, pelletDir, config.range, players, shooterId, hitboxRegistry
+        world, origin, pelletDir, config.range, players, shooterId
       );
+      const worldHit = worldHitOf(hitResult, config);
+      if (worldHit) worldHits.push(worldHit);
       
       if (hitResult.hit && hitResult.playerId) {
         const targetPlayer = players.get(hitResult.playerId);
@@ -324,6 +309,7 @@ export class WeaponSystem {
       damage: firstHit?.damage,
       bodyPart: firstHit?.bodyPart,
       multiHits: multiHits.length > 0 ? multiHits : undefined,
+      worldHits,
       shotMsg: {
         shooterId,
         weaponId: config.id,

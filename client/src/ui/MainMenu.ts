@@ -158,10 +158,11 @@ export class MainMenu {
     this.settingsScreen.hide();
   }
 
-  showLobby(): void {
+  showLobby(notice = ""): void {
     if (this.currentUser) {
       this.lobbyScreen.setUser(this.currentUser);
       this.lobbyScreen.show();
+      this.lobbyScreen.setNotice(notice);
     } else {
       this.authScreen.show();
     }
